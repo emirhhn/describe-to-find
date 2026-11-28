@@ -1,0 +1,505 @@
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from pathlib import Path
+from itertools import combinations
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+ATTR_PATH = "list_attr_celeba.txt"
+SPLIT_PATH = "list_eval_partition.txt"
+
+OUTPUT_DIR = Path("analysis_results")
+OUTPUT_DIR.mkdir(exist_ok=True)
+
+plt.rcParams["figure.dpi"] = 120
+
+# ============================================================
+# 1. LOAD DATASET
+# ============================================================
+
+print("\n========== LOADING CELEBA ==========\n")
+
+# Read attribute labels
+attrs = pd.read_csv(
+    ATTR_PATH,
+    sep=r"\s+",
+    skiprows=1,
+    index_col=0
+)
+
+# Convert labels from {-1, +1} to {0, 1}
+attrs = (attrs == 1).astype(int)
+
+# Read official train/validation/test partitions
+splits = pd.read_csv(
+    SPLIT_PATH,
+    sep=r"\s+",
+    header=None,
+    names=["image_id", "split"],
+    index_col=0
+)
+
+# Combine datasets using image filenames
+df = attrs.join(splits)
+
+if df["split"].isna().any():
+    raise ValueError("Some images do not have a split label.")
+
+df["split"] = df["split"].astype(int)
+
+attribute_names = list(attrs.columns)
+
+print("Total images:", len(df))
+print("Number of attributes:", len(attribute_names))
+
+# ============================================================
+# 2. TRAIN / VALIDATION / TEST DISTRIBUTION
+# ============================================================
+
+print("\n========== DATASET SPLITS ==========\n")
+
+split_names = {
+    0: "Training",
+    1: "Validation",
+    2: "Testing"
+}
+
+split_counts = (
+    df["split"]
+    .value_counts()
+    .reindex([0, 1, 2], fill_value=0)
+)
+
+split_table = pd.DataFrame({
+    "Split": [split_names[i] for i in split_counts.index],
+    "Count": split_counts.values
+})
+
+split_table["Percentage"] = (
+    split_table["Count"] / len(df) * 100
+)
+
+print(split_table)
+
+split_table.to_csv(
+    OUTPUT_DIR / "dataset_splits.csv",
+    index=False
+)
+
+plt.figure(figsize=(8, 5))
+
+bars = plt.bar(
+    split_table["Split"],
+    split_table["Count"],
+    color=["steelblue", "orange", "green"]
+)
+
+plt.bar_label(bars)
+
+plt.title("CelebA Dataset Split Distribution")
+plt.ylabel("Number of Images")
+
+plt.tight_layout()
+plt.savefig(OUTPUT_DIR / "dataset_splits.png")
+plt.close()
+
+# ============================================================
+# 3. ATTRIBUTE DISTRIBUTION
+# ============================================================
+
+print("\n========== ATTRIBUTE DISTRIBUTION ==========\n")
+
+def calculate_attribute_statistics(data):
+
+    positive = data[attribute_names].sum()
+    negative = len(data) - positive
+
+    stats = pd.DataFrame({
+        "Positive": positive,
+        "Negative": negative,
+        "Positive_Percentage": positive / len(data) * 100,
+        "Negative_Percentage": negative / len(data) * 100
+    })
+
+    # Majority/minority class ratio
+    stats["Imbalance_Ratio"] = (
+        stats[["Positive", "Negative"]].max(axis=1)
+        / stats[["Positive", "Negative"]].min(axis=1).replace(0, float("nan"))
+    )
+
+    return stats.sort_values(
+        "Positive_Percentage",
+        ascending=False
+    )
+
+
+# Calculate for every split
+all_stats = calculate_attribute_statistics(df)
+
+train_df = df[df["split"] == 0].copy()
+val_df = df[df["split"] == 1].copy()
+test_df = df[df["split"] == 2].copy()
+
+train_stats = calculate_attribute_statistics(train_df)
+val_stats = calculate_attribute_statistics(val_df)
+test_stats = calculate_attribute_statistics(test_df)
+
+# Save tables
+all_stats.to_csv(OUTPUT_DIR / "attributes_all.csv")
+train_stats.to_csv(OUTPUT_DIR / "attributes_train.csv")
+val_stats.to_csv(OUTPUT_DIR / "attributes_validation.csv")
+test_stats.to_csv(OUTPUT_DIR / "attributes_test.csv")
+
+print("Training set attribute statistics:\n")
+print(train_stats)
+
+# Plot attribute percentages (training data)
+sorted_stats = train_stats.sort_values("Positive_Percentage")
+
+plt.figure(figsize=(12, 11))
+
+plt.barh(
+    sorted_stats.index,
+    sorted_stats["Positive_Percentage"],
+    color="cornflowerblue"
+)
+
+plt.xlabel("Positive Samples (%)")
+plt.title("CelebA Training Set - Attribute Distribution")
+plt.xlim(0, 100)
+plt.grid(axis="x", alpha=0.2)
+
+plt.tight_layout()
+plt.savefig(
+    OUTPUT_DIR / "attribute_distribution.png",
+    dpi=200
+)
+plt.close()
+
+# Most imbalanced attributes
+print("\nMost imbalanced attributes:\n")
+
+print(
+    train_stats.sort_values(
+        "Imbalance_Ratio",
+        ascending=False
+    ).head(10)
+)
+
+# ============================================================
+# 4. DEMOGRAPHIC DISTRIBUTION
+# ============================================================
+
+print("\n========== DEMOGRAPHIC DISTRIBUTION ==========\n")
+
+# We analyze training data because this is what
+# our future classifier will learn from.
+
+data = train_df
+
+for feature in ["Male", "Young"]:
+
+    counts = data[feature].value_counts().sort_index()
+
+    distribution = pd.DataFrame({
+        "Count": counts,
+        "Percentage": counts / len(data) * 100
+    })
+
+    print(f"\n{feature} distribution:\n")
+    print(distribution)
+
+    distribution.to_csv(
+        OUTPUT_DIR / f"{feature}_distribution.csv"
+    )
+
+    plt.figure(figsize=(7, 5))
+
+    bars = plt.bar(
+        [f"{feature}=0", f"{feature}=1"],
+        counts.reindex([0, 1], fill_value=0),
+        color=["salmon", "steelblue"]
+    )
+
+    plt.bar_label(bars)
+
+    plt.title(f"CelebA Training Set - {feature} Distribution")
+    plt.ylabel("Number of Images")
+
+    plt.tight_layout()
+    plt.savefig(
+        OUTPUT_DIR / f"{feature}_distribution.png"
+    )
+    plt.close()
+
+# ============================================================
+# 5. GENDER-WISE ATTRIBUTE ANALYSIS
+# ============================================================
+
+print("\n========== GENDER-WISE ATTRIBUTE ANALYSIS ==========\n")
+
+gender_rates = (
+    data.groupby("Male")[attribute_names].mean() * 100
+)
+
+gender_rates.T.to_csv(
+    OUTPUT_DIR / "gender_attribute_percentages.csv"
+)
+
+# Percentage difference: Male=1 minus Male=0
+gender_gap = gender_rates.loc[1] - gender_rates.loc[0]
+
+gender_gap = gender_gap.drop("Male")
+
+gender_gap_table = pd.DataFrame({
+    "Male_1_Percentage": gender_rates.loc[1, gender_gap.index],
+    "Male_0_Percentage": gender_rates.loc[0, gender_gap.index],
+    "Difference": gender_gap,
+    "Absolute_Difference": gender_gap.abs()
+})
+
+gender_gap_table = gender_gap_table.sort_values(
+    "Absolute_Difference",
+    ascending=False
+)
+
+gender_gap_table.to_csv(
+    OUTPUT_DIR / "gender_attribute_gaps.csv"
+)
+
+print("\nLargest gender-related distribution differences:\n")
+print(gender_gap_table.head(10))
+
+# ============================================================
+# 6. AGE-WISE ATTRIBUTE ANALYSIS
+# ============================================================
+
+print("\n========== AGE-WISE ATTRIBUTE ANALYSIS ==========\n")
+
+age_rates = (
+    data.groupby("Young")[attribute_names].mean() * 100
+)
+
+age_rates.T.to_csv(
+    OUTPUT_DIR / "age_attribute_percentages.csv"
+)
+
+# Percentage difference: Young=1 minus Young=0
+age_gap = age_rates.loc[1] - age_rates.loc[0]
+
+age_gap = age_gap.drop("Young")
+
+age_gap_table = pd.DataFrame({
+    "Young_1_Percentage": age_rates.loc[1, age_gap.index],
+    "Young_0_Percentage": age_rates.loc[0, age_gap.index],
+    "Difference": age_gap,
+    "Absolute_Difference": age_gap.abs()
+})
+
+age_gap_table = age_gap_table.sort_values(
+    "Absolute_Difference",
+    ascending=False
+)
+
+age_gap_table.to_csv(
+    OUTPUT_DIR / "age_attribute_gaps.csv"
+)
+
+print("\nLargest age-related distribution differences:\n")
+print(age_gap_table.head(10))
+
+# ============================================================
+# 7. VISUAL COMPARISON OF SELECTED ATTRIBUTES
+# ============================================================
+
+selected_attributes = [
+    "Smiling",
+    "Eyeglasses",
+    "Wearing_Hat",
+    "Bald",
+    "Heavy_Makeup",
+    "No_Beard",
+    "Blond_Hair",
+    "Wearing_Lipstick"
+]
+
+def plot_group_comparison(group_feature, filename):
+
+    rates = (
+        data.groupby(group_feature)[selected_attributes]
+        .mean() * 100
+    )
+
+    ax = rates.T.plot(
+        kind="bar",
+        figsize=(13, 6),
+        width=0.8,
+        color=["salmon", "steelblue"]
+    )
+
+    ax.set_title(
+        f"Attribute Distribution by {group_feature}"
+    )
+
+    ax.set_xlabel("Facial Attributes")
+    ax.set_ylabel("Positive Samples (%)")
+
+    ax.legend([
+        f"{group_feature}=0",
+        f"{group_feature}=1"
+    ])
+
+    plt.xticks(rotation=45, ha="right")
+    plt.grid(axis="y", alpha=0.2)
+
+    plt.tight_layout()
+    plt.savefig(
+        OUTPUT_DIR / filename,
+        dpi=200
+    )
+    plt.close()
+
+
+plot_group_comparison(
+    "Male",
+    "gender_attribute_comparison.png"
+)
+
+plot_group_comparison(
+    "Young",
+    "age_attribute_comparison.png"
+)
+
+# ============================================================
+# 8. INTERSECTIONAL GROUP ANALYSIS
+# ============================================================
+
+print("\n========== INTERSECTIONAL ANALYSIS ==========\n")
+
+# Four groups:
+# Male=0, Young=0
+# Male=0, Young=1
+# Male=1, Young=0
+# Male=1, Young=1
+
+intersection_counts = (
+    data.groupby(["Male", "Young"])
+    .size()
+    .rename("Count")
+    .reset_index()
+)
+
+intersection_counts["Percentage"] = (
+    intersection_counts["Count"] / len(data) * 100
+)
+
+print(intersection_counts)
+
+intersection_counts.to_csv(
+    OUTPUT_DIR / "intersectional_group_counts.csv",
+    index=False
+)
+
+# Attribute prevalence within each intersectional group
+intersection_rates = (
+    data.groupby(["Male", "Young"])[attribute_names]
+    .mean() * 100
+)
+
+intersection_rates.to_csv(
+    OUTPUT_DIR / "intersectional_attribute_percentages.csv"
+)
+
+# ============================================================
+# 9. ATTRIBUTE CORRELATION MATRIX
+# ============================================================
+
+print("\n========== ATTRIBUTE CORRELATION ==========\n")
+
+# Pearson correlation for binary variables is
+# equivalent to the Phi coefficient.
+
+correlation = data[attribute_names].corr()
+
+correlation.to_csv(
+    OUTPUT_DIR / "attribute_correlation_matrix.csv"
+)
+
+plt.figure(figsize=(16, 14))
+
+plt.imshow(
+    correlation,
+    cmap="coolwarm",
+    vmin=-1,
+    vmax=1
+)
+
+plt.colorbar(label="Correlation")
+
+plt.xticks(
+    range(len(attribute_names)),
+    attribute_names,
+    rotation=90,
+    fontsize=7
+)
+
+plt.yticks(
+    range(len(attribute_names)),
+    attribute_names,
+    fontsize=7
+)
+
+plt.title("CelebA Attribute Correlation Matrix")
+
+plt.tight_layout()
+plt.savefig(
+    OUTPUT_DIR / "attribute_correlation_heatmap.png",
+    dpi=250
+)
+plt.close()
+
+# ============================================================
+# 10. MOST CORRELATED ATTRIBUTE PAIRS
+# ============================================================
+
+pairs = []
+
+for attr1, attr2 in combinations(attribute_names, 2):
+
+    corr_value = correlation.loc[attr1, attr2]
+
+    pairs.append({
+        "Attribute_1": attr1,
+        "Attribute_2": attr2,
+        "Correlation": corr_value,
+        "Absolute_Correlation": abs(corr_value)
+    })
+
+pairs_df = pd.DataFrame(pairs)
+
+pairs_df = pairs_df.sort_values(
+    "Absolute_Correlation",
+    ascending=False
+)
+
+pairs_df.to_csv(
+    OUTPUT_DIR / "attribute_correlation_pairs.csv",
+    index=False
+)
+
+print("\nTop 15 strongest correlations:\n")
+
+print(pairs_df.head(15))
+
+# ============================================================
+# DONE
+# ============================================================
+
+print("\n==========================================")
+print("ALL ANALYSES COMPLETED SUCCESSFULLY")
+print("==========================================")
+
+print(f"\nResults saved to: {OUTPUT_DIR.resolve()}")
